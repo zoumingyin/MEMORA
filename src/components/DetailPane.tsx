@@ -6,7 +6,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { Button, Checkbox, Input, Modal } from "antd";
+import { App as AntdApp, Button, Checkbox, Input, Modal } from "antd";
 import {
   ArrowLeftOutlined,
   BellOutlined,
@@ -14,6 +14,7 @@ import {
   DeleteOutlined,
   FileTextOutlined,
   PlusOutlined,
+  SaveOutlined,
   TagsOutlined,
 } from "@ant-design/icons";
 import { useEntryStore } from "../store/useEntryStore";
@@ -34,6 +35,7 @@ import { isEntryWriteError } from "../repository/errors";
 import { registerActiveEditor } from "../editor/editorRegistry";
 import { paperTintHex, PAPER_COLORS, PAPER_STYLES } from "../utils/paper";
 import { sortTodoItemsDoneLast } from "../utils/wallCardMeta";
+import { saveCustomTemplate } from "../services/entryTemplates";
 import {
   extractWikiLinkTitles,
   jumpToEntry,
@@ -81,6 +83,14 @@ const ALARM_METHOD_LABEL: Record<AlarmMethod, string> = {
   dialog: "弹窗",
   notification: "系统通知",
   sound: "弹窗+声音",
+};
+
+/** 存为模板时按条目类型给模板的默认图标 */
+const SAVE_TEMPLATE_ICON: Record<Entry["kind"], string> = {
+  note: "📝",
+  todo: "✅",
+  reminder: "⏰",
+  draw: "🎨",
 };
 
 /** 列表行时间摘要：YYYY-MM-DD HH:mm */
@@ -163,6 +173,7 @@ interface DetailFormProps {
 }
 
 function DetailForm({ entry, onRemove, gateway }: DetailFormProps) {
+  const { message } = AntdApp.useApp();
   const storeUpdateEntry = useEntryStore((state) => state.updateEntry);
   const storeToggleReminderDone = useEntryStore(
     (state) => state.toggleReminderDone
@@ -231,6 +242,11 @@ function DetailForm({ entry, onRemove, gateway }: DetailFormProps) {
   // 纸张外观：底色 + 纹理（随条目重挂载初始化，由防抖统一落盘）
   const [color, setColor] = useState<PaperColor>(entry.color ?? "plain");
   const [paper, setPaper] = useState<PaperStyle>(entry.paper ?? "plain");
+
+  // 存为模板：把当前条目快照保存为自定义模板（localStorage，新建便签对话框里可一键创建）
+  const [tplModalOpen, setTplModalOpen] = useState(false);
+  const [tplName, setTplName] = useState("");
+  const [tplTitle, setTplTitle] = useState("");
 
   // 标签选择：全部已知标签（网关模式用注入的标签池，主窗口模式从 entries 派生），
   // 数据变化（任意条目标签增删）时自动刷新
@@ -595,6 +611,45 @@ function DetailForm({ entry, onRemove, gateway }: DetailFormProps) {
   // 纸张外观激活判定：有底色或任一纹理时，面板挂 data-paper 供 CSS 加纹理、编辑器退为透明
   const paperActive = color !== "plain" || paper !== "plain";
   const tintHex = paperTintHex(color);
+
+  /** 打开「存为模板」弹窗：默认名/标题取当前草稿内容 */
+  const openSaveTemplate = (): void => {
+    setTplName(entry.title.trim() || ENTRY_KIND_LABEL[entry.kind]);
+    setTplTitle(title.trim());
+    setTplModalOpen(true);
+  };
+
+  /** 确认保存模板：快照当前草稿（标题/正文/子任务/标签/外观），同名覆盖 */
+  const confirmSaveTemplate = (): void => {
+    const name = tplName.trim();
+    if (!name) {
+      message.warning("请输入模板名");
+      return;
+    }
+    const result = saveCustomTemplate({
+      name,
+      icon: SAVE_TEMPLATE_ICON[entry.kind],
+      kind: entry.kind,
+      title: tplTitle.trim(),
+      content,
+      ...(entry.kind === "todo"
+        ? { items: items.map((item) => item.text.trim()).filter(Boolean) }
+        : {}),
+      tags,
+      ...(color !== "plain" ? { color } : {}),
+      ...(paper !== "plain" ? { paper } : {}),
+    });
+    if (!result.ok) {
+      message.error(
+        result.reason === "limit"
+          ? "自定义模板已达上限（20 个），请先在新建便签对话框删除不需要的模板"
+          : "保存模板失败，请重试"
+      );
+      return;
+    }
+    setTplModalOpen(false);
+    message.success("已存为模板，可在「新建便签」中一键创建");
+  };
 
   return (
     <div
@@ -981,6 +1036,16 @@ function DetailForm({ entry, onRemove, gateway }: DetailFormProps) {
               {pendingAlarms.length === 0 ? "已处理" : "标记已处理"}
             </Button>
           )}
+          {entry.kind !== "draw" && (
+            <Button
+              type="text"
+              size="small"
+              className="icon-btn"
+              title="存为模板"
+              icon={<SaveOutlined />}
+              onClick={openSaveTemplate}
+            />
+          )}
           <Button
             type="text"
             danger
@@ -992,6 +1057,57 @@ function DetailForm({ entry, onRemove, gateway }: DetailFormProps) {
           />
         </div>
       </div>
+
+      {/* 存为模板：输入模板名与模板标题（标题支持 {{date}} {{weekday}} {{iso}} 占位符，创建时替换为当天日期） */}
+      <Modal
+        open={tplModalOpen}
+        title="存为模板"
+        onCancel={() => setTplModalOpen(false)}
+        onOk={confirmSaveTemplate}
+        okText="保存模板"
+        cancelText="取消"
+        width={320}
+        centered
+        destroyOnHidden
+      >
+        <div className="flex flex-col gap-2 py-1">
+          <label className="flex flex-col gap-1 text-[11.5px] text-[var(--text-muted)]">
+            模板名
+            <Input
+              value={tplName}
+              placeholder="如：每周复盘清单"
+              maxLength={30}
+              onChange={(event) => setTplName(event.target.value)}
+              onPressEnter={confirmSaveTemplate}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11.5px] text-[var(--text-muted)]">
+            模板标题
+            <Input
+              value={tplTitle}
+              placeholder="创建新便签时的默认标题"
+              maxLength={60}
+              onChange={(event) => setTplTitle(event.target.value)}
+              onPressEnter={confirmSaveTemplate}
+            />
+          </label>
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            标题占位符：
+            <code className="rounded bg-[var(--field)] px-1">
+              {"{{date}}"}
+            </code>{" "}
+            <code className="rounded bg-[var(--field)] px-1">
+              {"{{weekday}}"}
+            </code>{" "}
+            <code className="rounded bg-[var(--field)] px-1">
+              {"{{iso}}"}
+            </code>
+            ，创建时替换为当天日期。
+            {entry.kind === "reminder" &&
+              "提醒模板不携带闹钟时间，创建时默认为当前时间 + 1 小时。"}
+          </p>
+        </div>
+      </Modal>
 
       <Modal
         open={conflictOpen && !!conflict}

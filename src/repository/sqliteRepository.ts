@@ -100,19 +100,21 @@ export class SqliteEntryRepository implements EntryRepository {
     }
 
     const database = await getDb()
+    const color = input.color ?? null
+    const paper = input.paper ?? null
     if (entry.kind === 'note' || entry.kind === 'draw') {
       await database.execute(
         `INSERT INTO entries
-          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, tags)
-         VALUES ($1, $2, $3, $4, NULL, 0, NULL, 0, $5, $6, 'pending', $7)`,
-        [entry.id, entry.kind, entry.title, entry.content, entry.createdAt, entry.updatedAt, JSON.stringify(tags)],
+          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, color, paper, tags)
+         VALUES ($1, $2, $3, $4, NULL, 0, NULL, 0, $5, $6, 'pending', $7, $8, $9)`,
+        [entry.id, entry.kind, entry.title, entry.content, entry.createdAt, entry.updatedAt, color, paper, JSON.stringify(tags)],
       )
     } else if (entry.kind === 'todo') {
       const todo = entry
       await database.execute(
         `INSERT INTO entries
-          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, items, tags)
-         VALUES ($1, $2, $3, $4, NULL, $5, $6, 0, $7, $8, 'pending', $9, $10)`,
+          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, color, paper, items, tags)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6, 0, $7, $8, 'pending', $9, $10, $11, $12)`,
         [
           todo.id,
           todo.kind,
@@ -122,6 +124,8 @@ export class SqliteEntryRepository implements EntryRepository {
           todo.completedAt,
           todo.createdAt,
           todo.updatedAt,
+          color,
+          paper,
           JSON.stringify(todo.items),
           JSON.stringify(tags),
         ],
@@ -130,8 +134,8 @@ export class SqliteEntryRepository implements EntryRepository {
       const reminder = entry
       await database.execute(
         `INSERT INTO entries
-          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, items, alarms, tags)
-         VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, 'pending', '[]', $10, $11)`,
+          (id, kind, title, content, remind_at, done, completed_at, notified, created_at, updated_at, sync_status, color, paper, items, alarms, tags)
+         VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, 'pending', $10, $11, '[]', $12, $13)`,
         [
           reminder.id,
           reminder.kind,
@@ -142,6 +146,8 @@ export class SqliteEntryRepository implements EntryRepository {
           reminder.notified ? 1 : 0,
           reminder.createdAt,
           reminder.updatedAt,
+          color,
+          paper,
           JSON.stringify(reminder.alarms),
           JSON.stringify(tags),
         ],

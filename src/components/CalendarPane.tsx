@@ -16,6 +16,8 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useEntryStore } from "../store/useEntryStore";
 import type { Entry, EntryKind, NewEntryInput } from "../types/entry";
+import type { EntryTemplate } from "../types/template";
+import { buildTemplateInput } from "../services/entryTemplates";
 import { ENTRY_KIND_COLOR, ENTRY_KIND_LABEL } from "../utils/entryLabels";
 import { toMinuteStart } from "../utils/format";
 import { lunarText } from "../utils/lunar";
@@ -333,6 +335,29 @@ export function CalendarPane({ onSelect }: { onSelect: (id: string) => void }) {
     })();
   };
 
+  /** 从模板在锚定日创建便签：提醒类模板落该日 09:00，其余按模板内容 */
+  const handleCreateWithTemplate = (template: EntryTemplate): void => {
+    const date = createFor;
+    setCreateFor(null);
+    if (!date) return;
+    void (async () => {
+      try {
+        const { kind, input } = buildTemplateInput(template, Date.now());
+        if (kind === "reminder") {
+          input.remindAt = toMinuteStart(
+            date.hour(9).minute(0).second(0).millisecond(0).valueOf(),
+          );
+        }
+        const entry = await useEntryStore.getState().addEntry(input, kind);
+        if (entry) onSelect(entry.id);
+      } catch (error) {
+        message.error(
+          error instanceof Error ? error.message : "从模板新建失败，请重试",
+        );
+      }
+    })();
+  };
+
   const switchView = (view: CalendarViewMode): void => {
     setViewMode(view);
     persistViewMode(view);
@@ -582,11 +607,12 @@ export function CalendarPane({ onSelect }: { onSelect: (id: string) => void }) {
         />
       )}
 
-      {/* 新建类型选择（备忘 / 提醒 / 待办 / 涂鸦），创建的条目落在锚定日期 */}
+      {/* 新建类型选择（备忘 / 提醒 / 待办 / 涂鸦 + 模板），创建的条目落在锚定日期 */}
       <CreateKindDialog
         open={createFor !== null}
         onClose={() => setCreateFor(null)}
         onCreate={handleCreateWithKind}
+        onCreateTemplate={handleCreateWithTemplate}
       />
     </div>
   );

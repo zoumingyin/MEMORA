@@ -97,12 +97,98 @@ function loadImage(src: string): Promise<HTMLImageElement> {
  */
 const INLINE_IMAGE_SRC = String.raw`data:image\/(?:png|jpe?g|webp|gif|bmp|avif);base64,[^)\s"']+`
 
-interface NoteBlock {
-  type: 'text' | 'image' | 'code'
-  value: string
+type TableAlign = 'left' | 'center' | 'right'
+
+interface TableData {
+  headers: string[]
+  rows: string[][]
+  aligns: TableAlign[]
 }
 
-/** 文本段再按「内嵌图片」切分，保持原有顺序 */
+interface TextBlock {
+  type: 'text'
+  value: string
+}
+interface ImageBlock {
+  type: 'image'
+  value: string
+}
+interface CodeBlock {
+  type: 'code'
+  value: string
+}
+interface TableBlock {
+  type: 'table'
+  table: TableData
+}
+type NoteBlock = TextBlock | ImageBlock | CodeBlock | TableBlock
+
+/** 解析一个表格块（首行表头 + 分隔行 + 数据行），格式不对返回 null 走普通文本 */
+function parseTableBlock(lines: string[]): TableData | null {
+  if (lines.length < 2) return null
+  const splitRow = (line: string): string[] => {
+    let s = line.trim()
+    if (s.startsWith('|')) s = s.slice(1)
+    if (s.endsWith('|')) s = s.slice(0, -1)
+    return s.split('|').map((cell) => cell.trim())
+  }
+  const headers = splitRow(lines[0])
+  if (headers.length < 1 || headers.every((h) => !h)) return null
+  const sepCells = splitRow(lines[1])
+  if (sepCells.length !== headers.length) return null
+  if (!sepCells.every((c) => /^:?-{2,}:?$/.test(c))) return null
+  const aligns: TableAlign[] = sepCells.map((c) => {
+    if (c.startsWith(':') && c.endsWith(':')) return 'center'
+    if (c.endsWith(':')) return 'right'
+    return 'left'
+  })
+  const rows = lines.slice(2).map((line) => {
+    const cells = splitRow(line)
+    while (cells.length < headers.length) cells.push('')
+    return cells.slice(0, headers.length)
+  })
+  return { headers, rows, aligns }
+}
+
+/** 从文本段中提取 Markdown 表格为独立块，其余文字按原样保留 */
+function extractTables(text: string, blocks: NoteBlock[]): void {
+  const lines = text.split('\n')
+  let buf: string[] = []
+  const flush = (): void => {
+    if (buf.length) {
+      blocks.push({ type: 'text', value: buf.join('\n') })
+      buf = []
+    }
+  }
+  let i = 0
+  while (i < lines.length) {
+    const isRow = /^\s*\|/.test(lines[i])
+    const isSep =
+      i + 1 < lines.length &&
+      /^[\s|:-]+$/.test(lines[i + 1]) &&
+      lines[i + 1].includes('-')
+    if (isRow && isSep) {
+      const tableLines = [lines[i], lines[i + 1]]
+      let j = i + 2
+      while (j < lines.length && /^\s*\|/.test(lines[j])) {
+        tableLines.push(lines[j])
+        j++
+      }
+      const table = parseTableBlock(tableLines)
+      if (table) {
+        flush()
+        blocks.push({ type: 'table', table })
+        i = j
+        continue
+      }
+    }
+    buf.push(lines[i])
+    i++
+  }
+  flush()
+}
+
+/** 文本段再按「内嵌图片 / 表格」切分，保持原有顺序 */
 function pushTextBlocks(text: string, blocks: NoteBlock[]): void {
   const pattern = new RegExp(
     String.raw`!\[[^\]]*\]\(\s*(${INLINE_IMAGE_SRC})\s*\)|<img\b[^>]*\bsrc=["'](${INLINE_IMAGE_SRC})["'][^>]*>`,
@@ -112,14 +198,14 @@ function pushTextBlocks(text: string, blocks: NoteBlock[]): void {
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
     if (index > last) {
-      blocks.push({ type: 'text', value: text.slice(last, index) })
+      extractTables(text.slice(last, index), blocks)
     }
     const src = match[1] ?? match[2]
     if (src) blocks.push({ type: 'image', value: src })
     last = index + match[0].length
   }
   if (last < text.length) {
-    blocks.push({ type: 'text', value: text.slice(last) })
+    extractTables(text.slice(last), blocks)
   }
 }
 
@@ -153,7 +239,7 @@ async function loadInlineImages(
   const images = new Map<string, HTMLImageElement>()
   await Promise.all(
     blocks
-      .filter((block) => block.type === 'image')
+      .filter((block): block is Extract<NoteBlock, { type: 'image' }> => block.type === 'image')
       .map(async (block) => {
         try {
           images.set(block.value, await loadImage(block.value))
@@ -343,6 +429,147 @@ function paintEntry(
           }
         }
         y += codeHeight + 12
+        drew = true
+        continue
+      }
+      if (block.type === 'table') {
+        // Markdown 表格：列宽按内容自适应，表头加底色，网格线分隔
+        const t = block.table
+        const cols = Math.max(1, t.headers.length)
+        const cellFont = font(14)
+        const headFont = font(14, 600)
+        const cellLineHeight = 20
+        const cellPadX = 10
+        const cellPadY = 7
+
+        // 每列按最宽内容估宽，总宽收敛到 innerWidth
+        const natural = new Array<number>(cols).fill(cellPadX * 2 + 8)
+        const grow = (cells: string[], f: string): void => {
+          ctx.font = f
+          cells.forEach((c, i) => {
+            if (i >= cols) return
+            const w = ctx.measureText(stripMarkdown(c)).width + cellPadX * 2
+            if (w > natural[i]) natural[i] = w
+          })
+        }
+        grow(t.headers, headFont)
+        for (const row of t.rows) grow(row, cellFont)
+
+        const colWidths = natural.map((w) => Math.max(w, 56))
+        const total = colWidths.reduce((a, b) => a + b, 0)
+        if (total > innerWidth) {
+          const scale = innerWidth / total
+          for (let i = 0; i < cols; i++) {
+            colWidths[i] = Math.max(44, Math.floor(colWidths[i] * scale))
+          }
+        } else if (total < innerWidth) {
+          const extra = innerWidth - total
+          for (let i = 0; i < cols; i++) {
+            colWidths[i] += Math.floor(extra * (colWidths[i] / total))
+          }
+        }
+        colWidths[cols - 1] += innerWidth - colWidths.reduce((a, b) => a + b, 0)
+
+        const colX: number[] = [0]
+        for (let i = 1; i < cols; i++) colX[i] = colX[i - 1] + colWidths[i - 1]
+
+        const wrapCell = (s: string, i: number, f: string): string[] =>
+          wrapText(ctx, stripMarkdown(s), colWidths[i] - cellPadX * 2, f)
+        const headerLines = t.headers.map((h, i) => wrapCell(h, i, headFont))
+        const rowLines = t.rows.map((row) => row.map((c, i) => wrapCell(c, i, cellFont)))
+        const rowHeightOf = (ls: string[][]): number =>
+          Math.max(1, ...ls.map((l) => l.length)) * cellLineHeight + cellPadY * 2
+        const headerHeight = rowHeightOf(headerLines)
+
+        // 放不下的行截断（至少保留表头），表头都放不下则整块跳过
+        if (y + headerHeight > CONTENT_BOTTOM) {
+          truncated = true
+          stopped = true
+          break
+        }
+        let visibleRows = 0
+        let tableHeight = headerHeight
+        for (let idx = 0; idx < t.rows.length; idx++) {
+          const h = rowHeightOf(rowLines[idx])
+          if (y + tableHeight + h > CONTENT_BOTTOM) {
+            truncated = true
+            break
+          }
+          tableHeight += h
+          visibleRows++
+        }
+
+        if (draw) {
+          // 表头底色
+          ctx.fillStyle = '#f6f3ee'
+          ctx.fillRect(PADDING, y, innerWidth, headerHeight)
+
+          const drawRowText = (
+            ls: string[][],
+            isHeader: boolean,
+            top: number,
+          ): void => {
+            ctx.font = isHeader ? headFont : cellFont
+            ctx.fillStyle = isHeader ? '#1f2937' : '#374151'
+            ls.forEach((lines, i) => {
+              let ly = top + cellPadY
+              const x0 = PADDING + colX[i]
+              const w = colWidths[i]
+              const align = t.aligns[i] ?? 'left'
+              for (const line of lines) {
+                if (line) {
+                  ctx.textAlign = align
+                  ctx.fillText(
+                    line,
+                    align === 'left'
+                      ? x0 + cellPadX
+                      : align === 'center'
+                        ? x0 + w / 2
+                        : x0 + w - cellPadX,
+                    ly,
+                  )
+                  ctx.textAlign = 'left'
+                }
+                ly += cellLineHeight
+              }
+            })
+          }
+
+          let yy = y
+          drawRowText(headerLines, true, yy)
+          yy += headerHeight
+          for (let idx = 0; idx < visibleRows; idx++) {
+            drawRowText(rowLines[idx], false, yy)
+            yy += rowHeightOf(rowLines[idx])
+          }
+
+          // 网格线：横线按行边界，竖线按列边界（含左右外框）
+          ctx.strokeStyle = '#e2ddd3'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          let by = y
+          ctx.moveTo(PADDING, by + 0.5)
+          ctx.lineTo(PADDING + innerWidth, by + 0.5)
+          by += headerHeight
+          ctx.moveTo(PADDING, by + 0.5)
+          ctx.lineTo(PADDING + innerWidth, by + 0.5)
+          for (let idx = 0; idx < visibleRows; idx++) {
+            by += rowHeightOf(rowLines[idx])
+            ctx.moveTo(PADDING, by + 0.5)
+            ctx.lineTo(PADDING + innerWidth, by + 0.5)
+          }
+          for (let i = 0; i < cols; i++) {
+            const vx = PADDING + colX[i] + 0.5
+            ctx.moveTo(vx, y)
+            ctx.lineTo(vx, y + tableHeight)
+          }
+          const rightX = PADDING + innerWidth - 0.5
+          ctx.moveTo(rightX, y)
+          ctx.lineTo(rightX, y + tableHeight)
+          ctx.stroke()
+        }
+
+        y += tableHeight + 12
         drew = true
         continue
       }

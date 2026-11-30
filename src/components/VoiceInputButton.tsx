@@ -29,8 +29,8 @@ export const VOICE_INPUT_ENABLED = false;
  * 不自动发送、不触碰 Agent 流程。
  */
 export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonProps) {
-  // 封存状态：不渲染任何 UI（开关是模块常量，运行期不会变化，hook 顺序稳定）
-  if (!VOICE_INPUT_ENABLED) return null;
+  // Hook 一律无条件调用（封存开关是模块常量，运行期不会变化）：
+  // 关闭时 hook 空转不启动录音，随后 early return null 隐藏 UI
   const speech = useVoiceTranscription();
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(() => {
     try {
@@ -39,6 +39,9 @@ export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonPro
       return PRIVACY_NOTICE;
     }
   });
+
+  // 封存状态：不渲染任何 UI
+  if (!VOICE_INPUT_ENABLED) return null;
 
   const acknowledgePrivacy = (): void => {
     setPrivacyNotice(null);

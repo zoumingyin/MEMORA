@@ -182,4 +182,8 @@ export interface NewEntryInput {
   items?: string[]
   /** 标签（可选，默认空数组） */
   tags?: string[]
+  /** 纸张底色（可选，缺省 = plain 跟随主题；条目模板用） */
+  color?: PaperColor
+  /** 纸张纹理（可选，缺省 = plain 素白；条目模板用） */
+  paper?: PaperStyle
 }

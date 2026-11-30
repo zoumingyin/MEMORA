@@ -74,6 +74,8 @@ export class MemoryEntryRepository implements EntryRepository {
       version: 1,
       syncStatus: 'pending' as const,
       tags: input.tags ?? [],
+      ...(input.color !== undefined ? { color: input.color } : {}),
+      ...(input.paper !== undefined ? { paper: input.paper } : {}),
     }
 
     let entry: Entry

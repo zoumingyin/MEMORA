@@ -91,6 +91,8 @@ import { resetDatabaseCache } from "./repository/db";
 import { EntryWriteError, isEntryWriteError } from "./repository/errors";
 import { flushActiveEditor } from "./editor/editorRegistry";
 import type { AlarmItem, Entry, EntryKind, NewEntryInput, TodoEntry } from "./types/entry";
+import type { EntryTemplate } from "./types/template";
+import { buildTemplateInput } from "./services/entryTemplates";
 import { TitleBar } from "./components/TitleBar";
 import { usePomodoro } from "./hooks/usePomodoro";
 import { CategoryTabs } from "./components/CategoryTabs";
@@ -994,6 +996,27 @@ export default function App() {
     }
   };
 
+  // 从模板创建：模板服务组装标题（含日期占位符）/正文/子任务/外观，进入详情
+  const handleCreateWithTemplate = async (
+    template: EntryTemplate
+  ): Promise<void> => {
+    const { kind, input } = buildTemplateInput(template, Date.now());
+    // 模板不携带闹钟时间（时间特异性强）：提醒类模板锚定默认触发时间（现在 + 1 小时）
+    if (kind === "reminder") input.remindAt = toMinuteStart(Date.now() + 3600_000);
+    try {
+      const entry = await useEntryStore.getState().addEntry(input, kind);
+      setCreateOpen(false);
+      if (entry) {
+        setSelectedId(entry.id);
+        setDetailView(true);
+      }
+    } catch (error) {
+      message.error(
+        error instanceof Error ? error.message : "从模板新建失败，请重试"
+      );
+    }
+  };
+
   /** 切换 / 离开当前条目之前落盘，失败时保留编辑内容并阻止切换 */
   const guardUnsaved = async (): Promise<boolean> => {
     try {
@@ -1488,6 +1511,9 @@ export default function App() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         onCreate={(kind) => void handleCreateWithKind(kind)}
+        onCreateTemplate={(template) =>
+          void handleCreateWithTemplate(template)
+        }
       />
       <Modal
         open={overdueItems.length > 0}
