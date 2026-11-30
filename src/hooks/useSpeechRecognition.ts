@@ -72,6 +72,9 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
   const statusRef = useRef<SpeechRecognitionStatus>("idle");
   /** 用户主动 stop() 后置位：end 事件按正常收尾处理，忽略迟到的 aborted/no-speech */
   const expectedStopRef = useRef(false);
+  /** 最新文字快照：onend 等事件回调里闭包内的 state 是过期的，判断要用 ref */
+  const finalTranscriptRef = useRef("");
+  const interimTranscriptRef = useRef("");
 
   const isSupported = useMemo(
     () =>
@@ -106,6 +109,8 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
     setFinalTranscript("");
     setInterimTranscript("");
     setError(null);
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
 
     const recognition = new Ctor();
     recognition.lang = "zh-CN";
@@ -135,6 +140,8 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
       }
       setFinalTranscript(finalText);
       setInterimTranscript(interimText);
+      finalTranscriptRef.current = finalText;
+      interimTranscriptRef.current = interimText;
     };
 
     recognition.onerror = (event) => {
@@ -155,6 +162,17 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
       const current = statusRef.current;
       if (current === "error") {
         // end 晚于 error 到达：保留错误提示，不覆盖回空闲（文档 4.4）
+        return;
+      }
+      if (
+        !expectedStopRef.current &&
+        !finalTranscriptRef.current.trim() &&
+        !interimTranscriptRef.current.trim()
+      ) {
+        // 意外结束且全程没有产出任何文字：明确报错而不是静默消失，
+        // 否则用户看到的就是"点了麦克风、面板闪一下、什么都没有"
+        setError("语音识别会话已结束，但未收到识别结果，请重试。");
+        patchStatus("error");
         return;
       }
       // 正常收尾（含意外结束）：回到可重新点击的状态，保留已识别文字
@@ -206,6 +224,8 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
     setFinalTranscript("");
     setInterimTranscript("");
     setError(null);
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
     patchStatus("idle");
   }, [patchStatus, unbind]);
 
@@ -214,6 +234,8 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
     setFinalTranscript("");
     setInterimTranscript("");
     setError(null);
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
   }, []);
 
   // 组件卸载：解绑回调并 abort()，释放识别资源（文档 4.4）
