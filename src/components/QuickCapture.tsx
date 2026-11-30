@@ -136,7 +136,6 @@ export function QuickCapture({ open, onClose }: QuickCaptureProps) {
               setText((prev) => (prev ? `${prev}\n${text}` : text))
             }
           />
-          <span className="min-w-0 flex-1" />
           <span>创建为</span>
           <Select
             size="small"

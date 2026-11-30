@@ -32,6 +32,7 @@ import { ModalityBadge } from "./ModalityBadge";
 import { TagManager } from "./TagManager";
 import { AutoBackupSetting } from "./AutoBackupSetting";
 import { TrashAutoCleanSetting } from "./TrashAutoCleanSetting";
+import { VOICE_INPUT_ENABLED } from "./VoiceInputButton";
 import { VoiceTranscribeSetting } from "./VoiceTranscribeSetting";
 import { BrandLogo } from "./BrandLogo";
 import { ThemeModePicker } from "./ThemeModePicker";
@@ -214,11 +215,16 @@ const SETTING_TREE: SettingGroup[] = [
         label: "接入配置",
         hint: "管理多个模型配置与 API 密钥",
       },
-      {
-        key: "ai-voice",
-        label: "语音转写",
-        hint: "语音输入的转写服务商与密钥",
-      },
+      // 语音转写随 VOICE_INPUT_ENABLED 封存：开关关闭时菜单与内容区一并隐藏
+      ...(VOICE_INPUT_ENABLED
+        ? [
+            {
+              key: "ai-voice",
+              label: "语音转写",
+              hint: "语音输入的转写服务商与密钥",
+            },
+          ]
+        : []),
       {
         key: "ai-privacy",
         label: "上下文",
@@ -1514,7 +1520,7 @@ export function SettingsDialog({
       case "trash-clean":
         return <TrashAutoCleanSetting />;
       case "ai-voice":
-        return <VoiceTranscribeSetting />;
+        return VOICE_INPUT_ENABLED ? <VoiceTranscribeSetting /> : null;
       case "ai-config": {
         return (
           <div className="flex flex-col gap-3 py-1">
