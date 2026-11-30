@@ -16,12 +16,21 @@ const PRIVACY_NOTICE =
   "首次使用提示：语音将录音并上传至你配置的 AI 服务转写成文字，不会在本应用内存储原始音频。";
 
 /**
+ * 语音输入功能总开关（封存开关）：
+ * false = 界面上隐藏麦克风入口，相关代码（hook / 面板 / Rust 转写命令）全部保留；
+ * 恢复功能只需改回 true，QuickCapture 与 AI 助手的入口会同时出现。
+ */
+export const VOICE_INPUT_ENABLED = false;
+
+/**
  * 语音输入入口：麦克风按钮 + 转写面板。
- * 引擎为云端 API（useVoiceTranscription：录音 → /audio/transcriptions）；
+ * 引擎为云端 API（useVoiceTranscription：录音 → 云端转写）；
  * 文字经用户在草稿中确认后由 onInsertText 追加进现有输入框，
  * 不自动发送、不触碰 Agent 流程。
  */
 export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonProps) {
+  // 封存状态：不渲染任何 UI（开关是模块常量，运行期不会变化，hook 顺序稳定）
+  if (!VOICE_INPUT_ENABLED) return null;
   const speech = useVoiceTranscription();
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(() => {
     try {

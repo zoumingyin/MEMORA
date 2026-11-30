@@ -61,7 +61,7 @@ export function VoiceTranscribeSetting() {
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="settings-item">
+      <div className="settings-item grid">
         <div className="settings-item-main">
           <span className="settings-item-label">转写服务商</span>
           <span className="settings-item-hint">
@@ -70,7 +70,7 @@ export function VoiceTranscribeSetting() {
         </div>
         <Select
           size="small"
-          style={{ minWidth: 180 }}
+          style={{ minWidth: 120 }}
           value={provider}
           disabled={!loaded}
           onChange={(value) => setProvider(value as string)}
@@ -82,7 +82,7 @@ export function VoiceTranscribeSetting() {
       </div>
       {provider === 'volcengine' && (
         <>
-          <div className="settings-item">
+          <div className="settings-item grid">
             <div className="settings-item-main">
               <span className="settings-item-label">豆包语音 API Key</span>
               <span className="settings-item-hint">
