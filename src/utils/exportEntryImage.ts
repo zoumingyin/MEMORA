@@ -98,29 +98,50 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 const INLINE_IMAGE_SRC = String.raw`data:image\/(?:png|jpe?g|webp|gif|bmp|avif);base64,[^)\s"']+`
 
 interface NoteBlock {
-  type: 'text' | 'image'
+  type: 'text' | 'image' | 'code'
   value: string
 }
 
-/** 把备忘正文拆成「文字段 / 内嵌图片段」，保持原有顺序 */
-function splitNoteBlocks(markdown: string): NoteBlock[] {
+/** 文本段再按「内嵌图片」切分，保持原有顺序 */
+function pushTextBlocks(text: string, blocks: NoteBlock[]): void {
   const pattern = new RegExp(
     String.raw`!\[[^\]]*\]\(\s*(${INLINE_IMAGE_SRC})\s*\)|<img\b[^>]*\bsrc=["'](${INLINE_IMAGE_SRC})["'][^>]*>`,
     'gi',
   )
-  const blocks: NoteBlock[] = []
   let last = 0
-  for (const match of markdown.matchAll(pattern)) {
+  for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
     if (index > last) {
-      blocks.push({ type: 'text', value: markdown.slice(last, index) })
+      blocks.push({ type: 'text', value: text.slice(last, index) })
     }
     const src = match[1] ?? match[2]
     if (src) blocks.push({ type: 'image', value: src })
     last = index + match[0].length
   }
+  if (last < text.length) {
+    blocks.push({ type: 'text', value: text.slice(last) })
+  }
+}
+
+/**
+ * 把备忘正文拆成「文字段 / 内嵌图片段 / 代码块段」，保持原有顺序。
+ * 先提取围栏代码块（避免代码里的图片语法被误当内嵌图片），再在剩余文本中找内嵌图片。
+ */
+function splitNoteBlocks(markdown: string): NoteBlock[] {
+  const blocks: NoteBlock[] = []
+  // 语言标识行 + 代码内容；未闭合的围栏兜底取到结尾
+  const fencePattern = /```[^\n]*\n?([\s\S]*?)(?:```|$)/g
+  let last = 0
+  for (const match of markdown.matchAll(fencePattern)) {
+    const index = match.index ?? 0
+    if (index > last) {
+      pushTextBlocks(markdown.slice(last, index), blocks)
+    }
+    blocks.push({ type: 'code', value: match[1] ?? '' })
+    last = index + match[0].length
+  }
   if (last < markdown.length) {
-    blocks.push({ type: 'text', value: markdown.slice(last) })
+    pushTextBlocks(markdown.slice(last), blocks)
   }
   return blocks
 }
@@ -288,6 +309,41 @@ function paintEntry(
         if (stopped) break
         drew = true
         y += 6
+        continue
+      }
+      if (block.type === 'code') {
+        // 代码块：等宽字体 + 浅色底卡片，保留换行与缩进
+        const codeFont = '13px Consolas, "Courier New", monospace'
+        const codeLineHeight = 20
+        const codePadX = 12
+        const codePadY = 10
+        const codeLines: string[] = []
+        for (const raw of block.value.replace(/\n+$/, '').split('\n')) {
+          codeLines.push(
+            ...wrapText(ctx, raw, innerWidth - codePadX * 2, codeFont),
+          )
+        }
+        if (codeLines.length === 0) codeLines.push('')
+        const codeHeight = codeLines.length * codeLineHeight + codePadY * 2
+        if (y + codeHeight > CONTENT_BOTTOM) {
+          truncated = true
+          stopped = true
+          break
+        }
+        if (draw) {
+          roundRect(ctx, PADDING, y, innerWidth, codeHeight, 10)
+          ctx.fillStyle = '#f6f3ee'
+          ctx.fill()
+          ctx.font = codeFont
+          ctx.fillStyle = '#1f2937'
+          let ty = y + codePadY
+          for (const line of codeLines) {
+            if (line) ctx.fillText(line, PADDING + codePadX, ty)
+            ty += codeLineHeight
+          }
+        }
+        y += codeHeight + 12
+        drew = true
         continue
       }
       const inline = inlineImages.get(block.value)
