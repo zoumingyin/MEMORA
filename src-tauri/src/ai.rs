@@ -2233,6 +2233,16 @@ pub async fn ai_transcribe(
         format!("{base}/v1/audio/transcriptions")
     };
 
+    // 转写模型按服务商自动映射：国内主流 ASR 服务不用 whisper-1 这个模型名，
+    // 按端点域名选择其对应的模型，其余走 OpenAI 官方约定（前端 useVoiceTranscription 有同逻辑副本）
+    let model = if url.contains("siliconflow.cn") {
+        "FunAudioLLM/SenseVoiceSmall"
+    } else if url.contains("bigmodel.cn") {
+        "glm-asr"
+    } else {
+        "whisper-1"
+    };
+
     let mime = mime.unwrap_or_else(|| "audio/webm".to_string()).to_lowercase();
     let ext = match mime.as_str() {
         "audio/mp4" | "audio/m4a" | "audio/aac" => "m4a",
@@ -2247,7 +2257,7 @@ pub async fn ai_transcribe(
     let mut body: Vec<u8> = Vec::with_capacity(audio.len() + 512);
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
         )
         .as_bytes(),
     );

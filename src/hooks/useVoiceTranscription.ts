@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "../repository";
-import { getBrowserCredentials } from "../services/aiClient";
+import { getBrowserCredentials, resolveTranscribeModel } from "../services/aiClient";
 
 /**
  * 语音转写 Hook —— 录音 + 云端 API 方案。
@@ -289,7 +289,7 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
             new Blob([blob], { type: mime }),
             `audio.${mime.includes("mp4") ? "m4a" : "webm"}`,
           );
-          form.append("model", "whisper-1");
+          form.append("model", resolveTranscribeModel(credentials.baseUrl));
           const response = await fetch(
             `${credentials.baseUrl}/audio/transcriptions`,
             {

@@ -79,6 +79,16 @@ export function getBrowserCredentials(): {
   return { baseUrl, apiKey }
 }
 
+/**
+ * 语音转写模型按服务商自动映射：国内主流 ASR 服务不用 whisper-1 这个模型名，
+ * 按端点域名选择其对应的模型（Rust ai_transcribe 有同逻辑副本）。
+ */
+export function resolveTranscribeModel(baseUrl: string): string {
+  if (baseUrl.includes('siliconflow.cn')) return 'FunAudioLLM/SenseVoiceSmall'
+  if (baseUrl.includes('bigmodel.cn')) return 'glm-asr'
+  return 'whisper-1'
+}
+
 const REASONING_VALUES: ReasoningEffort[] = ['none', 'low', 'medium', 'high']
 
 /** 推理强度只接受固定四档，其他取值按「未设置」处理 */
