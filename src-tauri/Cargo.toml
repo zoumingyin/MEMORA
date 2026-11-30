@@ -48,6 +48,14 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 futures-util = "0.3.34"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
+# 语音转写（火山引擎豆包 ASR）：WebSocket 二进制协议客户端 + gzip 帧压缩。
+# TLS 走 native-tls（schannel），与 reqwest 的选择一致，不引入新 TLS 栈；
+# flate2 / uuid 对齐依赖树中已有版本，不引入新下载。
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+flate2 = "1"
+uuid = { version = "1", features = ["v4"] }
+# asr_volc 的超时控制；版本与特性随依赖树（tauri 已带 rt/full）
+tokio = { version = "1", default-features = false, features = ["time"] }
 
 # Windows 专用：原子下发窗口位置+尺寸（单个 SetWindowPos）。
 # 版本对齐依赖树中 tauri 已带的 0.62，离线构建不引入新下载；

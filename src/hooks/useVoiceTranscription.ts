@@ -6,10 +6,11 @@ import { getBrowserCredentials, resolveTranscribeModel } from "../services/aiCli
 /**
  * 语音转写 Hook —— 录音 + 云端 API 方案。
  *
- * 引擎：getUserMedia 采音 → MediaRecorder 录制 → 停止后整段上传到
- * 用户配置的 AI 服务（OpenAI 兼容 /audio/transcriptions，whisper 类模型）：
- * - 桌面版：密钥不出进程，经 ai_transcribe 代理命令转写；
- * - 浏览器预览：直接用浏览器端配置凭据请求。
+ * 采音：getUserMedia → AudioContext（指定 16kHz 采样）→ ScriptProcessorNode
+ * 直采 PCM（Int16），停止后编码为 WAV 整段上传：
+ * - 桌面版：经 ai_transcribe 代理命令，按设置路由——火山引擎豆包语音识别 2.0
+ *   （WebSocket 二进制协议）或当前 AI 配置的 OpenAI 兼容 /audio/transcriptions；
+ * - 浏览器预览：直连浏览器端配置的 OpenAI 兼容转写端点。
  * 交互保留实施文档的面板规范：录音状态、时长、音量动效、可编辑草稿、
  * 插入确认；不自动发送、不触碰 Agent 流程。
  */
@@ -37,28 +38,62 @@ export interface UseVoiceTranscriptionResult {
   reset: () => void;
 }
 
-const POLL_INTERVAL_MS = 200;
+const TARGET_SAMPLE_RATE = 16000;
+/** 录音上限：约 10 分钟（超出提示缩短时长） */
+const MAX_SAMPLE_COUNT = TARGET_SAMPLE_RATE * 600;
 
-/** getUserMedia 各错误码 → 用户能看懂的提示 */
-function describeMediaError(error: unknown): string {
-  const name = error instanceof DOMException ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return isTauriRuntime()
-      ? "麦克风权限被拒绝：请到 Windows 设置 → 隐私和安全性 → 麦克风，允许桌面应用访问后重试"
-      : "麦克风权限被拒绝：请点击浏览器地址栏的麦克风图标，允许本站点访问麦克风后重试";
+/** Float32 [-1,1] → Int16 */
+function floatToInt16(input: Float32Array): Int16Array {
+  const output = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, input[i]));
+    output[i] = Math.round(clamped * 0x7fff);
   }
-  if (name === "NotFoundError" || name === "OverconstrainedError") {
-    return "未检测到麦克风设备：请确认已连接麦克风后重试";
-  }
-  if (name === "NotReadableError" || name === "TrackStartError") {
-    return "麦克风被其他应用占用：请关闭占用麦克风的程序（如会议软件）后重试";
-  }
-  if (error instanceof Error && error.message) return error.message;
-  return "无法访问麦克风：请检查设备连接与系统隐私设置后重试";
+  return output;
 }
 
-/** blob → base64（FileReader dataURL 中转，避免手拼编码） */
-function blobToBase64(blob: Blob): Promise<string> {
+/** 线性插值降采样到 16kHz（浏览器不支持指定采样率时兜底） */
+function resampleTo16k(samples: Int16Array, fromRate: number): Int16Array {
+  if (fromRate === TARGET_SAMPLE_RATE || samples.length === 0) return samples;
+  const ratio = fromRate / TARGET_SAMPLE_RATE;
+  const outputLength = Math.floor(samples.length / ratio);
+  const output = new Int16Array(outputLength);
+  for (let i = 0; i < outputLength; i += 1) {
+    const position = i * ratio;
+    const left = Math.floor(position);
+    const right = Math.min(left + 1, samples.length - 1);
+    const fraction = position - left;
+    output[i] = Math.round(samples[left] * (1 - fraction) + samples[right] * fraction);
+  }
+  return output;
+}
+
+/** PCM Int16 → 完整 WAV 文件（44 字节头 + 数据） */
+function encodeWav(samples: Int16Array, sampleRate: number): ArrayBuffer {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeString = (offset: number, text: string): void => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  writeString(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeString(8, "WAVE");
+  writeString(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeString(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i += 1) view.setInt16(44 + i * 2, samples[i], true);
+  return buffer;
+}
+
+/** ArrayBuffer → base64 */
+function bufferToBase64(buffer: ArrayBuffer): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("录音数据读取失败"));
@@ -66,7 +101,7 @@ function blobToBase64(blob: Blob): Promise<string> {
       const dataUrl = String(reader.result ?? "");
       resolve(dataUrl.slice(dataUrl.indexOf(",") + 1));
     };
-    reader.readAsDataURL(blob);
+    reader.readAsDataURL(new Blob([buffer], { type: "audio/wav" }));
   });
 }
 
@@ -79,16 +114,17 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
 
   const statusRef = useRef<VoiceTranscriptionStatus>("idle");
   const streamRef = useRef<MediaStream | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const nodeRef = useRef<ScriptProcessorNode | null>(null);
+  const chunksRef = useRef<Int16Array[]>([]);
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
   const isSupported = useMemo(
     () =>
       typeof navigator.mediaDevices?.getUserMedia === "function" &&
-      typeof window.MediaRecorder === "function",
+      typeof (window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) ===
+        "function",
     [],
   );
 
@@ -124,21 +160,13 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
     stopAudioMeter();
     stopTimer();
     releaseStream();
+    nodeRef.current = null;
     chunksRef.current = [];
   }
 
   // 组件卸载：释放麦克风与全部采集资源
   useEffect(() => {
     return () => {
-      const recorder = recorderRef.current;
-      recorderRef.current = null;
-      if (recorder && recorder.state !== "inactive") {
-        try {
-          recorder.stop();
-        } catch {
-          // 已停止时忽略
-        }
-      }
       teardownCapture();
     };
   }, []);
@@ -149,15 +177,6 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
   }, []);
 
   const cancel = useCallback((): void => {
-    const recorder = recorderRef.current;
-    recorderRef.current = null;
-    if (recorder && recorder.state !== "inactive") {
-      try {
-        recorder.stop();
-      } catch {
-        // 已停止时忽略
-      }
-    }
     teardownCapture();
     setTranscript("");
     setError(null);
@@ -187,7 +206,20 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (mediaError) {
         if (statusRef.current !== "recording") return;
-        setError(describeMediaError(mediaError));
+        const name = mediaError instanceof DOMException ? mediaError.name : "";
+        if (name === "NotAllowedError" || name === "SecurityError") {
+          setError(
+            isTauriRuntime()
+              ? "麦克风权限被拒绝：请到 Windows 设置 → 隐私和安全性 → 麦克风，允许桌面应用访问后重试"
+              : "麦克风权限被拒绝：请点击浏览器地址栏的麦克风图标，允许本站点访问麦克风后重试",
+          );
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          setError("未检测到麦克风设备：请确认已连接麦克风后重试");
+        } else if (name === "NotReadableError" || name === "TrackStartError") {
+          setError("麦克风被其他应用占用：请关闭占用麦克风的程序（如会议软件）后重试");
+        } else {
+          setError("无法访问麦克风：请检查设备连接与系统隐私设置后重试");
+        }
         patchStatus("error");
         return;
       }
@@ -199,81 +231,90 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
       streamRef.current = stream;
       chunksRef.current = [];
 
-      // 音量动效：AnalyserNode RMS → 0..1
       try {
-        const AudioCtx =
-          window.AudioContext ??
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          audioCtxRef.current = ctx;
-          const source = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 512;
-          source.connect(analyser);
-          const buffer = new Float32Array(analyser.fftSize);
-          const tick = (): void => {
-            if (!audioCtxRef.current) return;
-            analyser.getFloatTimeDomainData(buffer);
-            let sum = 0;
-            for (const sample of buffer) sum += sample * sample;
-            const rms = Math.sqrt(sum / buffer.length);
-            setVolume(Math.min(1, rms * 6));
-            rafRef.current = requestAnimationFrame(tick);
-          };
-          rafRef.current = requestAnimationFrame(tick);
-        }
+        // 指定 16kHz 采样：浏览器会自动重采样麦克风流（不支持时用兜底重采样）
+        const ctx = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
+        audioCtxRef.current = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const node = ctx.createScriptProcessor(4096, 1, 1);
+        nodeRef.current = node;
+        const zeroGain = ctx.createGain();
+        zeroGain.gain.value = 0;
+        source.connect(node);
+        node.connect(zeroGain);
+        zeroGain.connect(ctx.destination);
+
+        node.onaudioprocess = (event) => {
+          if (statusRef.current !== "recording") return;
+          const input = event.inputBuffer.getChannelData(0);
+          // 音量动效：RMS → 0..1
+          let sum = 0;
+          for (const sample of input) sum += sample * sample;
+          setVolume(Math.min(1, Math.sqrt(sum / input.length) * 6));
+          const pcm = floatToInt16(input);
+          chunksRef.current.push(pcm);
+          const total = chunksRef.current.reduce((acc, chunk) => acc + chunk.length, 0);
+          if (total > MAX_SAMPLE_COUNT) {
+            // 超长录音：自动按当前数据转写，避免无限增长
+            window.setTimeout(() => {
+              if (statusRef.current === "recording") stopRef.current?.();
+            }, 0);
+          }
+        };
       } catch {
-        // 音量动效失败不影响录音主流程
+        stopTimer();
+        stopAudioMeter();
+        releaseStream();
+        setError("当前环境不支持音频采集，请更换浏览器或升级系统后重试");
+        patchStatus("error");
+        return;
       }
 
       const startedAt = Date.now();
       timerRef.current = window.setInterval(() => {
         setElapsedMs(Date.now() - startedAt);
-      }, POLL_INTERVAL_MS);
-
-      try {
-        const recorder = new MediaRecorder(stream);
-        recorderRef.current = recorder;
-        recorder.ondataavailable = (dataEvent) => {
-          if (dataEvent.data.size > 0) chunksRef.current.push(dataEvent.data);
-        };
-        recorder.start(1000);
-      } catch {
-        recorderRef.current = null;
-        stopTimer();
-        stopAudioMeter();
-        releaseStream();
-        setError("当前环境不支持录音编码，请更换浏览器或升级系统后重试");
-        patchStatus("error");
-      }
+      }, 200);
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patchStatus, isSupported]);
+
+  // stop 供 audioprocess 超长兜底调用，用 ref 打破循环依赖
+  const stopRef = useRef<(() => void) | null>(null);
 
   const stop = useCallback((): void => {
     if (statusRef.current !== "recording") return;
-    const recorder = recorderRef.current;
-    recorderRef.current = null;
+    patchStatus("transcribing");
     stopTimer();
     stopAudioMeter();
+    releaseStream();
+    nodeRef.current = null;
     setVolume(0);
-    patchStatus("transcribing");
 
-    const finalize = async (blob: Blob): Promise<void> => {
-      releaseStream();
+    const finalize = async (): Promise<void> => {
+      const chunks = chunksRef.current;
       chunksRef.current = [];
-      const mime =
-        blob.type && blob.type.length > 0 ? blob.type : "audio/webm";
+      const raw = (() => {
+        const total = chunks.reduce((acc, chunk) => acc + chunk.length, 0);
+        const merged = new Int16Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return merged;
+      })();
+      const samples = resampleTo16k(raw, TARGET_SAMPLE_RATE);
       try {
-        const audioBase64 = await blobToBase64(blob);
+        if (samples.length < TARGET_SAMPLE_RATE / 5) {
+          throw new Error("录音太短，未检测到有效语音");
+        }
+        const wav = encodeWav(samples, TARGET_SAMPLE_RATE);
+        const audioBase64 = await bufferToBase64(wav);
         let text: string;
         if (isTauriRuntime()) {
-          // 桌面版：密钥不出进程，走 Rust 代理命令
+          // 桌面版：密钥不出进程，走 Rust 代理命令（内部按设置路由火山引擎/OpenAI 兼容）
           const result = await invoke<{ text: string }>("ai_transcribe", {
             audioBase64,
-            mime,
+            mime: "audio/wav",
           });
           text = result.text;
         } else {
@@ -284,11 +325,7 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
             );
           }
           const form = new FormData();
-          form.append(
-            "file",
-            new Blob([blob], { type: mime }),
-            `audio.${mime.includes("mp4") ? "m4a" : "webm"}`,
-          );
+          form.append("file", new Blob([wav], { type: "audio/wav" }), "audio.wav");
           form.append("model", resolveTranscribeModel(credentials.baseUrl));
           const response = await fetch(
             `${credentials.baseUrl}/audio/transcriptions`,
@@ -328,20 +365,10 @@ export function useVoiceTranscription(): UseVoiceTranscriptionResult {
       }
     };
 
-    const blobPromise = new Promise<Blob>((resolve) => {
-      if (!recorder || recorder.state === "inactive") {
-        resolve(new Blob(chunksRef.current));
-        return;
-      }
-      recorder.onstop = () => resolve(new Blob(chunksRef.current));
-      try {
-        recorder.stop();
-      } catch {
-        resolve(new Blob(chunksRef.current));
-      }
-    });
-    void blobPromise.then(finalize);
+    void finalize();
   }, [patchStatus]);
+
+  stopRef.current = stop;
 
   return useMemo(
     () => ({

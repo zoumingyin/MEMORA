@@ -8,6 +8,7 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 use tauri_plugin_sql::{Migration, MigrationKind};
 
 mod ai;
+mod asr_volc;
 mod db_safety;
 // pub 仅为让 examples/search_probe.rs 直接调用 ai_web_search 做端到端验证
 pub mod web_search;
@@ -1120,6 +1121,8 @@ pub fn run() {
             ai::ai_chat,
             ai::ai_cancel,
             ai::ai_transcribe,
+            ai::get_asr_config,
+            ai::set_asr_config,
             web_search::ai_web_search,
             get_autostart_enabled,
             get_system_theme,

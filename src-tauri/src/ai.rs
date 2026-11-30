@@ -100,6 +100,104 @@ struct FileConfig {
     /// 不写入单条配置，也不回传前端（前端只拿掩码）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     free_keys: HashMap<String, String>,
+    /// 语音转写（ASR）全局配置：与单条模型配置解耦——火山引擎语音服务
+    /// （豆包语音控制台）与方舟 chat 是两套独立凭证
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asr: Option<AsrConfig>,
+}
+
+/// 语音转写服务商配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrConfig {
+    /// openai = OpenAI 兼容 /audio/transcriptions（跟随当前 AI 服务）；
+    /// volcengine = 火山引擎豆包语音识别 2.0
+    #[serde(default = "default_asr_provider")]
+    pub provider: String,
+    /// 火山引擎豆包语音控制台的 API Key（明文，仅存本机）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+impl Default for AsrConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_asr_provider(),
+            api_key: None,
+        }
+    }
+}
+
+fn default_asr_provider() -> String {
+    "openai".to_string()
+}
+
+/// 单条 ASR 配置的展示状态（密钥只回掩码）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrConfigStatus {
+    provider: String,
+    key_masked: Option<String>,
+    configured: bool,
+}
+
+fn asr_status(config: &FileConfig) -> AsrConfigStatus {
+    match &config.asr {
+        Some(asr) => {
+            let key_masked = asr.api_key.as_deref().and_then(|key| {
+                let key = key.trim();
+                (!key.is_empty()).then(|| {
+                    if key.len() <= 8 {
+                        format!("{}****", &key[..2])
+                    } else {
+                        format!("{}****{}", &key[..4], &key[key.len() - 4..])
+                    }
+                })
+            });
+            AsrConfigStatus {
+                provider: asr.provider.clone(),
+                configured: key_masked.is_some(),
+                key_masked,
+            }
+        }
+        None => AsrConfigStatus {
+            provider: "openai".to_string(),
+            configured: false,
+            key_masked: None,
+        },
+    }
+}
+
+/// 读取语音转写配置（密钥掩码展示）
+#[tauri::command]
+pub fn get_asr_config(app: AppHandle) -> AsrConfigStatus {
+    let config = read_file_config(&app);
+    asr_status(&config)
+}
+
+/// 保存语音转写配置：api_key 为空表示沿用已保存密钥
+#[tauri::command]
+pub fn set_asr_config(
+    app: AppHandle,
+    provider: String,
+    api_key: Option<String>,
+) -> Result<AsrConfigStatus, String> {
+    let mut config = load_file_config(&app);
+    let mut asr = config.asr.take().unwrap_or_default();
+    asr.provider = if provider == "volcengine" {
+        "volcengine".to_string()
+    } else {
+        "openai".to_string()
+    };
+    if let Some(key) = api_key {
+        let key = key.trim().to_string();
+        if !key.is_empty() {
+            asr.api_key = Some(key);
+        }
+    }
+    config.asr = Some(asr);
+    write_file_config(&app, &config)?;
+    Ok(asr_status(&config))
 }
 
 impl FileConfig {
@@ -2191,8 +2289,11 @@ pub fn ai_cancel(state: State<'_, AiState>, request_id: String) {
     }
 }
 
-/// 语音转写：录音 base64 → 当前 AI 配置的 OpenAI 兼容 `/audio/transcriptions`（whisper 类模型）。
-/// 语音输入的主转写通道（桌面密钥不出进程）；multipart 请求体手工拼接，不引入 reqwest multipart feature。
+/// 语音转写：录音 base64 → 按设置路由到服务商。
+/// - 火山引擎豆包语音识别 2.0（设置里配置了 asr.provider=volcengine）：
+///   WebSocket 二进制协议（见 asr_volc 模块），密钥取全局 ASR 配置；
+/// - 默认：当前 AI 配置的 OpenAI 兼容 `/audio/transcriptions`（whisper 类模型），
+///   multipart 请求体手工拼接，不引入 reqwest multipart feature。
 #[tauri::command]
 pub async fn ai_transcribe(
     app: AppHandle,
@@ -2200,15 +2301,6 @@ pub async fn ai_transcribe(
     mime: Option<String>,
 ) -> Result<serde_json::Value, String> {
     use base64::Engine as _;
-    let profile = target_profile(&app, None).ok_or_else(|| {
-        "尚未配置 AI 服务：语音转写需要支持语音识别的模型，请先在设置 → AI 助手中配置".to_string()
-    })?;
-    let resolved = resolve_profile(&profile);
-    if !resolved.is_complete() {
-        return Err(
-            "AI 服务配置不完整：语音转写需要可用的服务地址与密钥，请在设置 → AI 助手中补全".to_string(),
-        );
-    }
 
     let audio = base64::engine::general_purpose::STANDARD
         .decode(audio_base64.trim())
@@ -2219,6 +2311,30 @@ pub async fn ai_transcribe(
     }
     if audio.len() < 256 {
         return Err("录音太短，未检测到有效语音".to_string());
+    }
+
+    // 火山引擎豆包语音识别：全局 ASR 配置路由（密钥与 chat 配置相互独立）
+    let asr_config = read_file_config(&app).asr.clone().unwrap_or_default();
+    if asr_config.provider == "volcengine" {
+        let api_key = asr_config
+            .api_key
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| {
+                "火山引擎语音转写缺少 API Key：请到设置 → AI 助手 → 语音转写中填写".to_string()
+            })?;
+        let text = crate::asr_volc::transcribe(api_key.trim(), &audio).await?;
+        return Ok(serde_json::json!({ "text": text }));
+    }
+
+    // OpenAI 兼容通道：转写模型按服务商自动映射
+    let profile = target_profile(&app, None).ok_or_else(|| {
+        "尚未配置 AI 服务：语音转写需要支持语音识别的模型，请先在设置 → AI 助手中配置".to_string()
+    })?;
+    let resolved = resolve_profile(&profile);
+    if !resolved.is_complete() {
+        return Err(
+            "AI 服务配置不完整：语音转写需要可用的服务地址与密钥，请在设置 → AI 助手中补全".to_string(),
+        );
     }
 
     // URL 约定与 chat 同源：base 已含 /v1（或 /v4 等）时直接追加，否则补 /v1；
