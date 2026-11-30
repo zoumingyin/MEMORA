@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { AudioOutlined } from "@ant-design/icons";
-import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
+import { useVoiceTranscription } from "../hooks/useVoiceTranscription";
 import { VoiceRecognitionPanel } from "./VoiceRecognitionPanel";
 
 interface VoiceInputButtonProps {
-  /** 用户点击「插入输入框」后调用：追加语义，由调用方更新现有输入状态（文档 5.3） */
+  /** 用户点击「插入输入框」后调用：追加语义，由调用方更新现有输入状态 */
   onInsertText: (text: string) => void;
   disabled?: boolean;
 }
@@ -13,16 +13,16 @@ interface VoiceInputButtonProps {
 const PRIVACY_NOTICE_KEY = "bianqian.voicePrivacyNotice.v1";
 
 const PRIVACY_NOTICE =
-  "首次使用提示：识别由浏览器提供的语音服务完成，语音可能交由其配置的识别服务处理，不会在本应用内存储原始音频。";
+  "首次使用提示：语音将录音并上传至你配置的 AI 服务转写成文字，不会在本应用内存储原始音频。";
 
 /**
- * 语音输入入口（文档 2.1）：麦克风按钮 + 识别面板。
- * 识别走 useSpeechRecognition（Web Speech API，zh-CN）；
+ * 语音输入入口：麦克风按钮 + 转写面板。
+ * 引擎为云端 API（useVoiceTranscription：录音 → /audio/transcriptions）；
  * 文字经用户在草稿中确认后由 onInsertText 追加进现有输入框，
- * 不自动发送、不触碰 Agent 流程（文档 5.3）。
+ * 不自动发送、不触碰 Agent 流程。
  */
 export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonProps) {
-  const speech = useSpeechRecognition();
+  const speech = useVoiceTranscription();
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(() => {
     try {
       return window.localStorage.getItem(PRIVACY_NOTICE_KEY) ? null : PRIVACY_NOTICE;
@@ -48,33 +48,33 @@ export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonPro
       // 错误态点击麦克风：关闭提示并重新开始
       speech.reset();
       speech.start();
-    } else if (speech.status === "listening" || speech.status === "starting") {
+    } else if (speech.status === "recording") {
       speech.stop();
     }
-    // stopping 状态点击无效，等待收尾
+    // transcribing 状态点击无效，等待转写完成
   };
 
-  const active = speech.status === "starting" || speech.status === "listening";
+  const active = speech.status === "recording";
 
   return (
     <div className="relative flex shrink-0 items-center">
       <button
         type="button"
-        aria-label={active ? "停止语音识别" : "开始语音识别"}
+        aria-label={active ? "停止录音" : "语音输入"}
         title={
           !speech.isSupported
-            ? "当前环境不支持语音识别"
+            ? "当前环境不支持麦克风录音"
             : active
-              ? "停止语音识别"
-              : "语音识别"
+              ? "停止录音"
+              : "语音输入"
         }
-        disabled={disabled || speech.status === "stopping"}
+        disabled={disabled || speech.status === "transcribing"}
         onClick={handleToggle}
         className={`flex h-[28px] w-[28px] items-center justify-center rounded-[8px] border border-solid transition-colors ${
           active
             ? "border-[var(--danger)] bg-[var(--danger)] text-white"
             : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--hover-fill)] hover:text-[var(--text)]"
-        } ${disabled || speech.status === "stopping" ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+        } ${disabled || speech.status === "transcribing" ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
       >
         <AudioOutlined className="text-[14px]" />
       </button>

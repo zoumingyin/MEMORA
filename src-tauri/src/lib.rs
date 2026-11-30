@@ -1119,6 +1119,7 @@ pub fn run() {
             ai::ai_list_models,
             ai::ai_chat,
             ai::ai_cancel,
+            ai::ai_transcribe,
             web_search::ai_web_search,
             get_autostart_enabled,
             get_system_theme,
