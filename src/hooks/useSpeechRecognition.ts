@@ -126,18 +126,26 @@ export function useSpeechRecognition(): UseSpeechRecognitionResult {
 
     // 文档 4.3：每次 result 事件从 results 重建整段文本，避免重复追加
     recognition.onresult = (event) => {
-      devLog("event: result");
       let finalText = "";
       let interimText = "";
+      let finalCount = 0;
       for (let i = 0; i < event.results.length; i += 1) {
         const result = event.results[i];
         const segment = result[0]?.transcript ?? "";
         if (result.isFinal) {
           finalText += segment;
+          finalCount += 1;
         } else {
           interimText += segment;
         }
       }
+      // 只记长度与计数，不输出语音文本（文档 6.3）
+      devLog("event: result", {
+        results: event.results.length,
+        finals: finalCount,
+        finalLen: finalText.length,
+        interimLen: interimText.length,
+      });
       setFinalTranscript(finalText);
       setInterimTranscript(interimText);
       finalTranscriptRef.current = finalText;
