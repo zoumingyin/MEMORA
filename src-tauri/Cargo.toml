@@ -48,7 +48,6 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 futures-util = "0.3.34"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
-tauri-plugin-stt = "0.1"
 
 # Windows 专用：原子下发窗口位置+尺寸（单个 SetWindowPos）。
 # 版本对齐依赖树中 tauri 已带的 0.62，离线构建不引入新下载；

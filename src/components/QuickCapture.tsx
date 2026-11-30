@@ -132,11 +132,9 @@ export function QuickCapture({ open, onClose }: QuickCaptureProps) {
         />
         <div className="quick-capture-kind">
           <VoiceInputButton
-            onText={(text) =>
+            onInsertText={(text) =>
               setText((prev) => (prev ? `${prev}\n${text}` : text))
             }
-            onBeforeTrigger={() => textareaRef.current?.focus()}
-            onError={(message) => console.warn("语音输入不可用", message)}
           />
           <span className="min-w-0 flex-1" />
           <span>创建为</span>

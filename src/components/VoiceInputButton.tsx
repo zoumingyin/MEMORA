@@ -1,158 +1,91 @@
-import { useEffect, useRef, useState } from "react";
-import { AudioOutlined, LoadingOutlined } from "@ant-design/icons";
-import { useVoiceInput } from "../hooks/useVoiceInput";
+import { useState } from "react";
+import { AudioOutlined } from "@ant-design/icons";
+import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
+import { VoiceRecognitionPanel } from "./VoiceRecognitionPanel";
 
 interface VoiceInputButtonProps {
-  /** 识别出的文本（追加语义，由调用方拼进输入框；结果可直接编辑） */
-  onText: (text: string) => void;
-  /** 语音识别不可用 / 录音过短等业务提示（权限类错误组件内已展示，不重复回调） */
-  onError?: (message: string) => void;
-  /** 桌面版唤起语音识别前把目标输入框聚焦 */
-  onBeforeTrigger?: () => void;
+  /** 用户点击「插入输入框」后调用：追加语义，由调用方更新现有输入状态（文档 5.3） */
+  onInsertText: (text: string) => void;
   disabled?: boolean;
 }
 
-const formatElapsed = (ms: number): string => {
-  const total = Math.floor(ms / 1000);
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-};
+/** 首次使用隐私提示的本地存储键：确认一次后不再展示 */
+const PRIVACY_NOTICE_KEY = "bianqian.voicePrivacyNotice.v1";
 
-/** 音量动效条：音量越大点亮的格子越多 */
-const VOLUME_BARS = 5;
+const PRIVACY_NOTICE =
+  "首次使用提示：识别由浏览器提供的语音服务完成，语音可能交由其配置的识别服务处理，不会在本应用内存储原始音频。";
 
 /**
- * 语音输入按钮：
- * - 桌面版：tauri-plugin-stt（Vosk 离线识别，模型首次使用自动下载），实时中间结果上屏；
- * - 浏览器（Chrome/Edge）：Web Speech 实时转写（录音时长 + 音量动效），不可用时降级 whisper。
- * 权限被拒绝等错误在面板内联展示，转写文本由调用方填入输入框。
+ * 语音输入入口（文档 2.1）：麦克风按钮 + 识别面板。
+ * 识别走 useSpeechRecognition（Web Speech API，zh-CN）；
+ * 文字经用户在草稿中确认后由 onInsertText 追加进现有输入框，
+ * 不自动发送、不触碰 Agent 流程（文档 5.3）。
  */
-export function VoiceInputButton({
-  onText,
-  onError,
-  onBeforeTrigger,
-  disabled,
-}: VoiceInputButtonProps) {
-  const { state, start, stop } = useVoiceInput({
-    onText,
-    onError: (message) => {
-      showError(message);
-      onError?.(message);
-    },
+export function VoiceInputButton({ onInsertText, disabled }: VoiceInputButtonProps) {
+  const speech = useSpeechRecognition();
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(PRIVACY_NOTICE_KEY) ? null : PRIVACY_NOTICE;
+    } catch {
+      return PRIVACY_NOTICE;
+    }
   });
-  const [error, setError] = useState<string | null>(null);
-  const errorTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
-    };
-  }, []);
-
-  const showError = (message: string): void => {
-    setError(message);
-    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
-    errorTimerRef.current = window.setTimeout(() => setError(null), 8000);
+  const acknowledgePrivacy = (): void => {
+    setPrivacyNotice(null);
+    try {
+      window.localStorage.setItem(PRIVACY_NOTICE_KEY, "1");
+    } catch {
+      // 存储不可用时每次会话展示一次，不影响功能
+    }
   };
-
-  const describeError = (error: unknown, fallback: string): string =>
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : fallback;
 
   const handleToggle = (): void => {
-    if (state.transcribing) return;
-    if (state.active) {
-      void stop().catch((error: unknown) => {
-        // Tauri invoke 失败 reject 的是字符串，直接透传后端原始错误信息
-        const message = describeError(error, "语音识别失败，请重试");
-        showError(message);
-        onError?.(message);
-      });
-      return;
+    if (disabled) return;
+    if (speech.status === "idle") {
+      speech.start();
+    } else if (speech.status === "error") {
+      // 错误态点击麦克风：关闭提示并重新开始
+      speech.reset();
+      speech.start();
+    } else if (speech.status === "listening" || speech.status === "starting") {
+      speech.stop();
     }
-    setError(null);
-    // 桌面版：唤起前把目标输入框聚焦，识别结果直接落到输入框
-    onBeforeTrigger?.();
-    void start().catch((error: unknown) => {
-      const message = describeError(error, "无法启动语音识别，请重试");
-      showError(message);
-    });
+    // stopping 状态点击无效，等待收尾
   };
 
-  const volume = state.active ? state.volume : 0;
-  const litBars = Math.round(volume * VOLUME_BARS);
+  const active = speech.status === "starting" || speech.status === "listening";
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          aria-label={state.active ? "停止语音输入" : "语音输入"}
-          title={
-            state.transcribing
-              ? "正在转写…"
-              : state.active
-                ? "停止语音输入"
-                : "语音输入"
-          }
-          disabled={disabled || state.transcribing}
-          onClick={handleToggle}
-          className={`flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[8px] border border-solid transition-colors ${
-            state.active
-              ? "border-[var(--danger)] bg-[var(--danger)] text-white"
-              : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--hover-fill)] hover:text-[var(--text)]"
-          } ${disabled || state.transcribing ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
-        >
-          {state.transcribing ? (
-            <LoadingOutlined className="text-[14px]" />
-          ) : (
-            <AudioOutlined className="text-[14px]" />
-          )}
-        </button>
-        {state.active && (
-          <span className="flex min-w-0 flex-1 items-center gap-2">
-            {/* 录音红点脉动 */}
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--danger)] opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--danger)]" />
-            </span>
-            <span className="shrink-0 text-[12px] tabular-nums text-[var(--text)]">
-              {formatElapsed(state.elapsedMs)}
-            </span>
-            {/* 音量动效条 */}
-            <span className="flex shrink-0 items-end gap-[2px]">
-              {Array.from({ length: VOLUME_BARS }, (_, index) => (
-                <span
-                  key={index}
-                  className="w-[3px] rounded-[1px] transition-[height,background-color] duration-100"
-                  style={{
-                    height: `${4 + index * 3}px`,
-                    background:
-                      index < litBars
-                        ? "var(--danger)"
-                        : "var(--border)",
-                  }}
-                />
-              ))}
-            </span>
-            {state.interim && (
-              <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]">
-                {state.interim}
-              </span>
-            )}
-          </span>
-        )}
-        {state.transcribing && (
-          <span className="shrink-0 text-[12px] text-[var(--text-muted)]">
-            正在转写…
-          </span>
-        )}
+    <div className="relative flex shrink-0 items-center">
+      <button
+        type="button"
+        aria-label={active ? "停止语音识别" : "开始语音识别"}
+        title={
+          !speech.isSupported
+            ? "当前环境不支持语音识别"
+            : active
+              ? "停止语音识别"
+              : "语音识别"
+        }
+        disabled={disabled || speech.status === "stopping"}
+        onClick={handleToggle}
+        className={`flex h-[28px] w-[28px] items-center justify-center rounded-[8px] border border-solid transition-colors ${
+          active
+            ? "border-[var(--danger)] bg-[var(--danger)] text-white"
+            : "border-[var(--border)] bg-transparent text-[var(--text-muted)] hover:bg-[var(--hover-fill)] hover:text-[var(--text)]"
+        } ${disabled || speech.status === "stopping" ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+      >
+        <AudioOutlined className="text-[14px]" />
+      </button>
+      <div className="absolute bottom-[calc(100%+8px)] left-0 z-50">
+        <VoiceRecognitionPanel
+          speech={speech}
+          onInsertText={onInsertText}
+          privacyNotice={privacyNotice}
+          onAcknowledgePrivacy={acknowledgePrivacy}
+        />
       </div>
-      {error && (
-        <span className="break-all text-[11.5px] text-[var(--danger)]">{error}</span>
-      )}
     </div>
   );
 }

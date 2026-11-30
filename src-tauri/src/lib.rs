@@ -826,8 +826,6 @@ pub fn run() {
         )))
         .manage(db_safety::AutoBackupState::default())
         .plugin(tauri_plugin_notification::init())
-        // 语音输入：whisper.cpp 本地转写（模型首次使用时下载，离线识别）
-        .plugin(tauri_plugin_stt::init())
         // 在线升级：检查更新 / 下载签名安装包 / 重启安装（密钥与端点见 tauri.conf.json plugins.updater）
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 配套 relaunch：安装完更新后重启应用
@@ -1075,7 +1073,6 @@ pub fn run() {
             ai::ai_list_models,
             ai::ai_chat,
             ai::ai_cancel,
-            ai::ai_transcribe,
             web_search::ai_web_search,
             get_autostart_enabled,
             get_system_theme,
