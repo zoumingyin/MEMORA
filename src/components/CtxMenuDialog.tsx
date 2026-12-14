@@ -3,7 +3,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "../repository";
-import { readClipboardText, writeClipboardText } from "../utils/clipboard";
+import {
+  readClipboardImageDataUrl,
+  readClipboardText,
+  writeClipboardImage,
+  writeClipboardText,
+} from "../utils/clipboard";
 import { currentWorkArea } from "../window/tauriWindow";
 import {
   CTX_MENU_COMMAND_EVENT,
@@ -219,21 +224,34 @@ export function CtxMenuDialog() {
   }, [state]);
 
   const handleAction = async (action: CtxMenuAction): Promise<void> => {
+    const image = state?.selectedImage ?? null;
+
     switch (action.type) {
       case "copy":
-        await writeClipboardText(state?.selectedText ?? "");
+        if (image) {
+          await writeClipboardImage(image.src, image.markdown);
+        } else {
+          await writeClipboardText(state?.selectedText ?? "");
+        }
         await close();
         break;
       case "cut": {
         // 先确认剪贴板写入成功再通知主窗口删除选区，避免写入失败时误删内容
-        const ok = await writeClipboardText(state?.selectedText ?? "");
+        const ok = image
+          ? await writeClipboardImage(image.src, image.markdown)
+          : await writeClipboardText(state?.selectedText ?? "");
         if (ok) await send({ cmd: "cut" });
         await close();
         break;
       }
       case "paste": {
         const text = await readClipboardText();
-        if (text) await send({ cmd: "paste", value: text });
+        if (text) {
+          await send({ cmd: "paste", value: text });
+        } else {
+          const imageSrc = await readClipboardImageDataUrl();
+          if (imageSrc) await send({ cmd: "paste", imageSrc });
+        }
         await close();
         break;
       }

@@ -46,6 +46,8 @@ export interface CtxMenuState {
   sourceLabel?: string;
   /** 当前编辑器选区纯文本（复制/剪切用，剪切/粘贴在菜单窗口内完成剪贴板读写） */
   selectedText: string;
+  /** 当前选中的图片节点；存在时复制/剪切优先写图片剪贴板 */
+  selectedImage?: CtxSelectedImage | null;
   bold: boolean;
   strike: boolean;
   italic: boolean;
@@ -62,10 +64,18 @@ export interface CtxMenuState {
   workArea: { x: number; y: number; width: number; height: number } | null;
 }
 
+/** 右键选中的图片节点快照，供独立菜单窗口写入图片剪贴板 */
+export interface CtxSelectedImage {
+  src: string;
+  alt?: string;
+  title?: string;
+  markdown: string;
+}
+
 /** 菜单命令：菜单窗口点击后通过 Tauri 事件回传给主窗口执行 */
 export type CtxCommand =
   | { cmd: "copy" | "cut" | "selectAll" | "bold" | "strike" | "italic" | "underline" | "insertImage" | "sizeDefault" | "info" }
-  | { cmd: "paste"; value: string }
+  | { cmd: "paste"; value?: string; imageSrc?: string }
   | { cmd: "color" | "colorCommit"; value: string }
   | { cmd: "colorClear" | "colorClearCommit" }
   | { cmd: "size"; value: string }

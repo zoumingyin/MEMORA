@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { ReactRenderer, useEditor, EditorContent } from "@tiptap/react";
 import { Suggestion } from "@tiptap/suggestion";
 import { Extension, Node } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { NodeSelection, Plugin } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import {
   Table,
@@ -32,7 +32,13 @@ import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../repository";
 import { markdownToHtml } from "../utils/markdown";
 import { openExternal } from "../utils/openExternal";
-import { readClipboardText, writeClipboardText } from "../utils/clipboard";
+import {
+  imageToMarkdown,
+  readClipboardImageDataUrl,
+  readClipboardText,
+  writeClipboardImage,
+  writeClipboardText,
+} from "../utils/clipboard";
 import { currentWorkArea, type WorkArea } from "../window/tauriWindow";
 import {
   CTX_MENU_COMMAND_EVENT,
@@ -42,6 +48,7 @@ import {
   openCtxMenu,
   type CtxCommand,
   type CtxMenuState,
+  type CtxSelectedImage,
 } from "../window/ctxMenuWindow";
 import {
   BoldOutlined,
@@ -691,7 +698,8 @@ export function MarkdownEditor({
     clientY: number
   ): Promise<void> => {
     // 快照必须在任何 await 之前完成：等待 IPC 期间选区/焦点可能变化
-    const selectedText = getSelectedText();
+    const selectedImage = getSelectedImage();
+    const selectedText = selectedImage?.markdown ?? getSelectedText();
     const bold = toolActive("bold");
     const strike = toolActive("strike");
     const italic = toolActive("italic");
@@ -741,6 +749,7 @@ export function MarkdownEditor({
       // 命令回传定向到本窗口（小窗编辑态与主窗口详情可能同时存在）
       sourceLabel: getCurrentWindow().label,
       selectedText,
+      selectedImage,
       bold,
       strike,
       italic,
@@ -783,6 +792,7 @@ export function MarkdownEditor({
   /** 右键菜单：Tauri 环境创建独立菜单窗口（参考图片预览窗口）；浏览器环境保留页面内菜单 */
   const handleContextMenu = (event: React.MouseEvent): void => {
     event.preventDefault();
+    selectImageAtEvent(event.target);
     if (isTauriRuntime()) {
       void openCtxMenuWindow(event.clientX, event.clientY);
       return;
@@ -806,8 +816,11 @@ export function MarkdownEditor({
         editor?.chain().focus().deleteSelection().run();
         break;
       case "paste":
-        if (command.value)
+        if (command.imageSrc) {
+          editor?.chain().focus().setImage({ src: command.imageSrc }).run();
+        } else if (command.value) {
           editor?.chain().focus().insertContent(command.value).run();
+        }
         break;
       case "selectAll":
         editor?.chain().focus().selectAll().run();
@@ -1054,23 +1067,97 @@ export function MarkdownEditor({
     }
   };
 
+  /** 右键图片时尚未形成 NodeSelection，则先选中该图片；已在多选区内则保留原选区 */
+  const selectImageAtEvent = (target: EventTarget | null): void => {
+    if (!editor || !(target instanceof HTMLElement)) return;
+    const img = target.closest("img");
+    if (!img || !editor.view.dom.contains(img)) return;
+
+    const domSelection = window.getSelection();
+    if (
+      domSelection &&
+      !domSelection.isCollapsed &&
+      domSelection.rangeCount > 0 &&
+      domSelection.containsNode(img, true)
+    ) {
+      return;
+    }
+
+    const pos = editor.view.posAtDOM(img, 0);
+    const node = editor.state.doc.nodeAt(pos);
+    if (node?.type.name !== "image") return;
+
+    const nodeSelection = NodeSelection.create(editor.state.doc, pos);
+    if (!editor.state.selection.eq(nodeSelection)) {
+      editor.view.dispatch(editor.state.tr.setSelection(nodeSelection));
+    }
+  };
+
+  /** 取当前 NodeSelection 中的图片快照；非图片选区返回 null */
+  const getSelectedImage = (): CtxSelectedImage | null => {
+    if (!editor) return null;
+    const { selection } = editor.state;
+    if (
+      !(selection instanceof NodeSelection) ||
+      selection.node.type.name !== "image"
+    ) {
+      return null;
+    }
+
+    const src = String(selection.node.attrs.src ?? "");
+    if (!src) return null;
+    const alt = String(selection.node.attrs.alt ?? "");
+    const rawTitle = selection.node.attrs.title;
+    const title = rawTitle ? String(rawTitle) : undefined;
+    return {
+      src,
+      alt,
+      title,
+      markdown: imageToMarkdown(src, alt, title),
+    };
+  };
+
   /** 取当前编辑器选区纯文本（比 window.getSelection 更可靠，且不依赖焦点状态） */
   const getSelectedText = (): string => {
     if (!editor) return "";
-    const { from, to } = editor.state.selection;
+    const { selection } = editor.state;
+    if (selection instanceof NodeSelection) {
+      if (selection.node.type.name === "image") {
+        return imageToMarkdown(
+          String(selection.node.attrs.src ?? ""),
+          String(selection.node.attrs.alt ?? "")
+        );
+      }
+      return selection.node.textContent;
+    }
+    const { from, to } = selection;
     if (from === to) return "";
     return editor.state.doc.textBetween(from, to, "\n");
   };
 
-  /** 复制：写入选中文本（Tauri 走剪贴板插件，网页预览兜底 Clipboard API） */
+  /** 复制：图片写系统位图/Markdown，文本写入剪贴板（Tauri 走插件，网页兜底 Clipboard API） */
   const copySelection = async (): Promise<void> => {
+    const image = getSelectedImage();
+    if (image) {
+      await writeClipboardImage(image.src, image.markdown);
+      return;
+    }
+
     const text = getSelectedText();
     if (!text) return;
     await writeClipboardText(text);
   };
 
-  /** 剪切：复制选中文本后删除编辑器内选区，写入失败则不删除 */
+  /** 剪切：复制成功后删除编辑器内选区，写入失败则不删除 */
   const cutSelection = async (): Promise<void> => {
+    const image = getSelectedImage();
+    if (image) {
+      if (await writeClipboardImage(image.src, image.markdown)) {
+        editor?.chain().focus().deleteSelection().run();
+      }
+      return;
+    }
+
     const text = getSelectedText();
     if (!text) return;
     if (await writeClipboardText(text)) {
@@ -1078,16 +1165,23 @@ export function MarkdownEditor({
     }
   };
 
-  /** 粘贴：读取剪贴板文本并插入光标处（Tauri 走剪贴板插件，网页预览兜底 Clipboard API） */
+  /** 粘贴：优先文本/Markdown，其次剪贴板位图（Tauri 走插件，网页兜底 Clipboard API） */
   const pasteFromClipboard = async (): Promise<void> => {
     const text = await readClipboardText();
-    if (!text) return;
-    // Markdown 文本 → 先解析为 HTML 再插入，落成真实节点（直接 insertContent 会被当纯文本，星号井号原样显示）
-    if (looksLikeMarkdown(text)) {
-      editor?.chain().focus().insertContent(toEditorHtml(text)).run();
+    if (text) {
+      // Markdown 文本 → 先解析为 HTML 再插入，落成真实节点（直接 insertContent 会被当纯文本，星号井号原样显示）
+      if (looksLikeMarkdown(text)) {
+        editor?.chain().focus().insertContent(toEditorHtml(text)).run();
+        return;
+      }
+      editor?.chain().focus().insertContent(text).run();
       return;
     }
-    editor?.chain().focus().insertContent(text).run();
+
+    const imageSrc = await readClipboardImageDataUrl();
+    if (imageSrc) {
+      editor?.chain().focus().setImage({ src: imageSrc }).run();
+    }
   };
 
   const onImageFile = (event: React.ChangeEvent<HTMLInputElement>): void => {
