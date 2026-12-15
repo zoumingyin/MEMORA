@@ -33,13 +33,18 @@ if (!existsSync(nsisDir)) {
   process.exit(1)
 }
 
-// 产物：-setup.exe（安装包，Tauri v2 updater 直接下载安装）+ .exe.sig（minisign 签名）
+// 产物：${productName}_${version}_x64-setup.exe + 对应 .sig（minisign 签名）
+// 目录里可能残留旧版本产物：必须按当前版本号精确匹配，不能取第一个 *-setup.exe，
+// 否则 latest.json 会指向旧安装包/旧签名（用户更新后仍是旧版本）。
 const files = readdirSync(nsisDir).filter((f) => statSync(join(nsisDir, f)).isFile())
-const setup = files.find((f) => f.endsWith('-setup.exe'))
-const sig = files.find((f) => f === `${setup}.sig`)
+const setup = `${conf.productName}_${version}_x64-setup.exe`
+const sig = `${setup}.sig`
 
-if (!setup || !sig) {
-  console.error('产物不完整，需要同时存在：\n  *-setup.exe\n  *-setup.exe.sig\n实际：', files)
+if (!files.includes(setup) || !files.includes(sig)) {
+  console.error(
+    `产物不完整，需要同时存在：\n  ${setup}\n  ${sig}\n实际：`,
+    files,
+  )
   process.exit(1)
 }
 
